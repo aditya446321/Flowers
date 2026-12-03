@@ -1,0 +1,15 @@
+FILE KE NAAM (songs folder me isi naam se rakho)
+
+song1.mp3  = Bekhuda
+song2.mp3  = Rang Jo Lagya
+song3.mp3  = Ek Ladki Ko Dekha (1942 A Love Story)
+song4.mp3  = Jab Tak
+song5.mp3  = Darasal
+song6.mp3  = Tera Hone Laga Hoon
+song7.mp3  = Afreen Afreen   <-- ye sabse pehle chalta hai
+
+CHALNE KA ORDER: song7, song1, song2, song3, song4, song5, song6
+(song8 se song15 tak bhi daal sakte ho, wo baad me chalenge)
+
+START TIME BADALNA HO TO: index.html me "var START=" wali line dhundo.
+Number seconds me hai. Jaise 1:05 = 65. Ek number badlo, baaki mat chhedo.
