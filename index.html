@@ -48,46 +48,107 @@ function show(A){gl.bindBuffer(gl.ARRAY_BUFFER,bf);gl.bufferData(gl.ARRAY_BUFFER
  var nx=(scene+1)%SC_COUNT;setTimeout(function(){requestScene(nx)},4200)}
 requestScene(0);waitingScene=0;
 var START={1:40,2:45,3:20,4:45,5:50,6:40,7:60};
-var ORDER=[7,1,2,3,4,5,6,8,9,10,11,12,13,14,15];
-var au=document.getElementById('bg'),si=0,blocked=false,audioReady=false,audioToken=0;
-au.loop=false;au.preload='auto';
-function songStart(n){return START[n]||0}
-function prepareSong(i,autoplay){
- i=((i%ORDER.length)+ORDER.length)%ORDER.length;
- var n=ORDER[i],st=songStart(n),token=++audioToken;
- blocked=false;audioReady=false;
- au.pause();au.onended=null;au.onerror=function(){if(token===audioToken)prepareSong(i+1,true)};
- au.onloadedmetadata=function(){
-  if(token!==audioToken)return;
-  var target=(st>0&&isFinite(au.duration)&&au.duration>st+15)?st:0;
-  if(Math.abs(au.currentTime-target)>.25){
-   au.currentTime=target;
-   au.onseeked=function(){if(token!==audioToken)return;audioReady=true;if(autoplay)attemptPlay(token)};
-  }else{audioReady=true;if(autoplay)attemptPlay(token)}
- };
- au.oncanplay=function(){if(token===audioToken&&audioReady&&autoplay)attemptPlay(token)};
- au.onended=function(){if(token!==audioToken)return;prepareSong(i+1,true)};
- au.src='songs/song'+n+'.mp3';
- au.load();
- si=i;
+// Only the seven song files present in this project, in the supplied chronological order.
+var ORDER=[7,1,2,3,4,5,6];
+var au=document.getElementById('bg'),si=0,audioToken=0,audioReady=false,audioCanPlay=false;
+var songCache=Object.create(null),songFetches=Object.create(null),songUrls=Object.create(null);
+au.loop=false;au.preload='auto';au.playsInline=true;
+function songStart(n){return START[n]||0;}
+function songPath(n){return 'songs/song'+n+'.mp3';}
+function wrapIndex(i){return ((i%ORDER.length)+ORDER.length)%ORDER.length;}
+function getSongUrl(n){return songUrls[n]||songPath(n);}
+
+// Fetch compressed MP3s in the background. Keep them as Blobs (not decoded PCM)
+// to avoid the large memory cost of decoding every song on mobile devices.
+function preloadSong(i){
+ var n=ORDER[wrapIndex(i)];
+ if(songCache[n])return Promise.resolve(songCache[n]);
+ if(songFetches[n])return songFetches[n];
+ songFetches[n]=fetch(songPath(n),{cache:'force-cache'}).then(function(r){
+  if(!r.ok)throw new Error('HTTP '+r.status+' for '+songPath(n));
+  return r.blob();
+ }).then(function(blob){
+  songCache[n]=blob;
+  if(!songUrls[n])songUrls[n]=URL.createObjectURL(blob);
+  return blob;
+ }).catch(function(err){
+  console.warn('Song preload fallback:',songPath(n),err);
+  return null;
+ }).finally(function(){delete songFetches[n];});
+ return songFetches[n];
 }
+
+// Keep the next two tracks ready first, then progressively cache the rest.
+var preloadStarted=false;
+function preloadPlaylist(){
+ if(preloadStarted)return;
+ preloadStarted=true;
+ var queue=[];
+ for(var k=1;k<ORDER.length;k++)queue.push(k);
+ var cursor=0,active=0;
+ function pump(){
+  while(active<2&&cursor<queue.length){
+   (function(idx){active++;preloadSong(idx).finally(function(){active--;pump();});})(queue[cursor++]);
+  }
+ }
+ pump();
+}
+
 function attemptPlay(token){
- if(token!==audioToken||!audioReady)return;
- var p=au.play();
- if(p&&p.then)p.then(function(){if(token===audioToken)blocked=false}).catch(function(e){
-  if(token===audioToken&&e&&e.name==='NotAllowedError')blocked=true;
+ if(token!==audioToken||!audioReady||!audioCanPlay)return;
+ var p;
+ try{p=au.play();}catch(e){return;}
+ if(p&&p.then)p.then(function(){if(token===audioToken){/* playback unlocked/active */}}).catch(function(e){
+  if(token===audioToken&&e&&e.name!=='AbortError')console.info('Playback awaits a user gesture:',e.name);
  });
 }
-function unlockAudio(){
- if(!audioReady){
-  var token=audioToken,p=au.play();
-  if(p&&p.catch)p.catch(function(e){if(token===audioToken&&e&&e.name==='NotAllowedError')blocked=true});
-  return;
+function startTrack(i,autoplay){
+ i=wrapIndex(i);si=i;
+ var n=ORDER[i],token=++audioToken,st=songStart(n);
+ audioReady=false;audioCanPlay=false;
+ au.pause();
+ au.onloadedmetadata=function(){
+  if(token!==audioToken)return;
+  var target=(st>0&&isFinite(au.duration)&&au.duration>st+1)?st:0;
+  if(Math.abs((au.currentTime||0)-target)>.25){
+   au.onseeked=function(){if(token!==audioToken)return;audioReady=true;attemptPlay(token);};
+   try{au.currentTime=target;}catch(e){audioReady=true;}
+  }else audioReady=true;
+  attemptPlay(token);
+ };
+ au.oncanplay=function(){if(token!==audioToken)return;audioCanPlay=true;attemptPlay(token);};
+ au.onended=function(){
+  if(token!==audioToken)return;
+  // Preserve the original per-song start point when the current song repeats.
+  audioReady=false;audioCanPlay=false;
+  try{au.currentTime=(st>0&&isFinite(au.duration)&&au.duration>st+1)?st:0;}catch(e){}
+  var repeatToken=token;
+  var resume=function(){if(repeatToken===audioToken){audioReady=true;audioCanPlay=au.readyState>=3;attemptPlay(repeatToken);}};
+  au.addEventListener('seeked',resume,{once:true});
+  if(au.seeking===false)resume();
+ };
+ au.onerror=function(){if(token===audioToken)console.warn('Unable to load',songPath(n));};
+ au.src=getSongUrl(n);
+ au.load();
+ // If a prefetched Blob arrives after the direct request started, retain it for
+ // the next transition; do not replace the currently playing source.
+ preloadPlaylist();
+ if(autoplay){
+  // The call is made as soon as the selected source becomes playable.
+  if(au.readyState>=3){audioCanPlay=true;attemptPlay(token);}
  }
- attemptPlay(audioToken);
 }
-function nextSong(){prepareSong(si+1,true)}
-prepareSong(0,true);
+function nextSong(){startTrack(si+1,true);}
+function unlockAudio(){
+ // Call play synchronously from pointerdown so Chrome can associate it with
+ // the real user gesture. If the source is still loading, playback waits for it.
+ if(!au.src)return;
+ try{var p=au.play();if(p&&p.catch)p.catch(function(e){if(e&&e.name!=='AbortError')console.info('Audio needs gesture:',e.name);});}catch(e){}
+}
+startTrack(0,true);
+// Start warming the playlist immediately; first two following tracks have
+// priority, then the remaining available tracks are fetched progressively.
+preloadPlaylist();
 function nextScene(){
  if(busy)return;
  busy=true;out=true;outS=performance.now();
